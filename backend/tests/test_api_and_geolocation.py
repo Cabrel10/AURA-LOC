@@ -129,7 +129,7 @@ def test_source_cli_reports_missing_source_directory():
 def test_cli_legends_are_not_counted_as_positive_results():
     output = "\n".join([
         "[+] github.com",
-        "[+] Email used",
+        "[+] Email used, [-] Email not used, [x] Rate limit, [!] Error",
         "[-] Email not used",
     ])
     assert _positive_result_lines(output, "[+] Email used") == ["[+] github.com"]

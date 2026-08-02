@@ -89,7 +89,8 @@ def _positive_result_lines(output: str, legend: str) -> list[str]:
     return [
         line.strip()
         for line in output.splitlines()
-        if line.strip().startswith("[+] ") and line.strip() != legend
+        if line.strip().startswith("[+] ")
+        and not line.strip().startswith(legend)
     ]
 
 
