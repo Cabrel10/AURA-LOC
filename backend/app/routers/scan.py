@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import ScanJob, ToolResult
 from ..cache_store import load_job_result
+from ..services.geolocation import normalize_fused_geo
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -93,7 +94,8 @@ class JobStatusResponse(BaseModel):
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
-@router.post("/", response_model=ScanResponse, status_code=202)
+@router.post("/", response_model=ScanResponse, status_code=202, include_in_schema=False)
+@router.post("/scan", response_model=ScanResponse, status_code=202)
 async def start_scan(request: ScanRequest, db: Session = Depends(get_db)):
     """
     Launch an asynchronous OSINT scan.
@@ -138,7 +140,8 @@ async def start_scan(request: ScanRequest, db: Session = Depends(get_db)):
     )
 
 
-@router.get("/google-maps/{job_id}")
+@router.get("/google-maps/{job_id:int}", include_in_schema=False)
+@router.get("/scan/google-maps/{job_id:int}")
 async def get_google_maps_link(job_id: int = Path(..., gt=0), db: Session = Depends(get_db)):
     """Get Google Maps link for a scan job with geolocation."""
     job = db.query(ScanJob).filter(ScanJob.id == job_id).first()
@@ -154,9 +157,10 @@ async def get_google_maps_link(job_id: int = Path(..., gt=0), db: Session = Depe
             "message": "No geolocation data for this scan"
         }
     
-    lat = job.fused_geo.get("latitude")
-    lon = job.fused_geo.get("longitude")
-    if not lat or not lon:
+    fused_geo = normalize_fused_geo(job.fused_geo)
+    lat = fused_geo.get("latitude") if fused_geo else None
+    lon = fused_geo.get("longitude") if fused_geo else None
+    if lat is None or lon is None:
         return {
             "job_id": job_id,
             "target": job.target,
@@ -174,13 +178,16 @@ async def get_google_maps_link(job_id: int = Path(..., gt=0), db: Session = Depe
         "has_geo": True,
         "lat": lat,
         "lon": lon,
-        "precision_m": job.fused_geo.get("precision_meters"),
+        "precision_m": fused_geo.get("precision_meters"),
+        "coordinate_source": fused_geo.get("coordinate_source"),
+        "is_approximate": fused_geo.get("is_approximate", False),
         "url": url,
         "message": "Click the link to open in Google Maps"
     }
 
 
-@router.get("/{job_id}/tools")
+@router.get("/{job_id:int}/tools", include_in_schema=False)
+@router.get("/scan/{job_id:int}/tools")
 async def get_job_tool_results(job_id: int = Path(..., gt=0), db: Session = Depends(get_db)):
     """Get per-tool results for a scan job."""
     job = db.query(ScanJob).filter(ScanJob.id == job_id).first()
@@ -205,7 +212,8 @@ async def get_job_tool_results(job_id: int = Path(..., gt=0), db: Session = Depe
     }
 
 
-@router.get("/{job_id}", response_model=JobStatusResponse)
+@router.get("/{job_id:int}", response_model=JobStatusResponse, include_in_schema=False)
+@router.get("/scan/{job_id:int}", response_model=JobStatusResponse)
 async def get_job_status(job_id: int = Path(..., gt=0), db: Session = Depends(get_db)):
     """Get overall status + fused geolocation for a scan job."""
     job = db.query(ScanJob).filter(ScanJob.id == job_id).first()
@@ -218,12 +226,12 @@ async def get_job_status(job_id: int = Path(..., gt=0), db: Session = Depends(ge
 
     # ⭐ Try to load fused_geo from cache if not in DB
     fused_geo = job.fused_geo
-    if not fused_geo:
-        cached = load_job_result(job_id)
-        if cached:
-            fused_geo = cached.get("fused_geo")
-            job.status = cached.get("status", job.status)
-            logger.info(f"[Job {job_id}] Loaded geo from cache: {fused_geo is not None}")
+    cached = load_job_result(job_id)
+    if not fused_geo and cached:
+        fused_geo = cached.get("fused_geo")
+        job.status = cached.get("status", job.status)
+        logger.info(f"[Job {job_id}] Loaded geo from cache: {fused_geo is not None}")
+    fused_geo = normalize_fused_geo(fused_geo)
 
     return JobStatusResponse(
         job_id=job.id,
@@ -241,7 +249,8 @@ async def get_job_status(job_id: int = Path(..., gt=0), db: Session = Depends(ge
 
 
 
-@router.delete("/{job_id}", status_code=204)
+@router.delete("/{job_id:int}", status_code=204, include_in_schema=False)
+@router.delete("/scan/{job_id:int}", status_code=204)
 async def delete_job(job_id: int = Path(..., gt=0), db: Session = Depends(get_db)):
     """Delete a scan job and all its results."""
     job = db.query(ScanJob).filter(ScanJob.id == job_id).first()

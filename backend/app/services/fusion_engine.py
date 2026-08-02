@@ -130,6 +130,7 @@ class FusionEngine:
         Layer 3: Nominatim geocoding (GPS)
         """
         from .geo_layers import extract_geo_from_phoneinfoga, extract_geo_from_maigret_results, fuse_three_layers
+        from .geolocation import normalize_fused_geo
         
         layer1_geo = None
         layer2_geo = None
@@ -152,8 +153,8 @@ class FusionEngine:
                     break
         
         # Fuse all layers
-        fused = fuse_three_layers(layer1_geo, layer2_geo)
-        
+        fused = normalize_fused_geo(fuse_three_layers(layer1_geo, layer2_geo))
+
         if fused:
             logger.info(f"[Fusion] Geo fused: {fused.get('country')} (confidence: {fused.get('confidence')}%)")
         

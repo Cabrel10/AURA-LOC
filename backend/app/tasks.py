@@ -15,7 +15,7 @@ from .celery_worker import celery_app
 from .database import SessionLocal
 from .models import ScanJob, ToolResult
 from .services.cli_tools import run_tool
-from .services.geolocation import fuse_geolocation, extract_geo
+from .services.geolocation import fuse_geolocation, extract_geo, normalize_fused_geo
 from .services.fusion_engine import FusionEngine
 from .cache_store import save_job_result
 
@@ -136,7 +136,7 @@ def _run_fused_scan(job: "ScanJob", db: "SessionLocal", job_id: int):
     fusion_result = engine.run_fused_scan(job.target, tool_wrapper)
 
     # ⭐ FINAL WRITE: Save to cache (parallel JSON persistence) + update SQLAlchemy
-    geo_data = engine.context.geo_fused if engine.context else None
+    geo_data = normalize_fused_geo(engine.context.geo_fused) if engine.context else None
     confidence = engine.context.confidence_score if engine.context else 0
     
     logger.info(f"[Job {job_id}] DEBUG: engine.context exists: {engine.context is not None}")
@@ -237,7 +237,7 @@ def _run_classic_scan(job: "ScanJob", db: "SessionLocal", job_id: int):
         db.commit()
 
     # ── Fuse all geo points ──────────────────────────────────────────────
-    job.fused_geo = fuse_geolocation(geo_points) if geo_points else None
+    job.fused_geo = normalize_fused_geo(fuse_geolocation(geo_points)) if geo_points else None
     job.status = "completed"
     job.updated_at = datetime.utcnow()
     db.commit()

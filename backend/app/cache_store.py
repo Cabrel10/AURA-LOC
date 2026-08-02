@@ -13,7 +13,8 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-CACHE_FILE = os.getenv("CACHE_FILE", "/tmp/aura_scan_cache.json")
+_DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+CACHE_FILE = os.getenv("CACHE_FILE", str(_DATA_DIR / "aura_scan_cache.json"))
 
 
 def _ensure_cache_exists():

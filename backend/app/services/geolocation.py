@@ -9,11 +9,76 @@ Fusion formula:
 
 A tighter precision_m → higher weight → dominates the fusion.
 """
+import math
 import re
 import logging
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+
+def _coordinate(value, minimum: float, maximum: float) -> Optional[float]:
+    """Parse and validate a coordinate without rejecting valid zero values."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed) or not minimum <= parsed <= maximum:
+        return None
+    return parsed
+
+
+def normalize_fused_geo(value: Optional[dict]) -> Optional[dict]:
+    """Return the canonical API coordinate schema for every fusion pipeline.
+
+    Historical jobs may contain either ``lat/lon``, ``latitude/longitude`` or a
+    nested ``country_center``. The frontend and Google Maps endpoint consume
+    only the canonical names. Country-only coordinates remain explicitly
+    approximate and are never presented as handset GPS data.
+    """
+    if not isinstance(value, dict):
+        return None
+
+    result = dict(value)
+    latitude = _coordinate(result.get("latitude"), -90.0, 90.0)
+    longitude = _coordinate(result.get("longitude"), -180.0, 180.0)
+    source = result.get("coordinate_source")
+    approximate = bool(result.get("is_approximate", False))
+
+    if latitude is None or longitude is None:
+        latitude = _coordinate(result.get("lat"), -90.0, 90.0)
+        longitude = _coordinate(result.get("lon"), -180.0, 180.0)
+
+    if latitude is None or longitude is None:
+        center = result.get("country_center")
+        if isinstance(center, dict):
+            latitude = _coordinate(center.get("lat"), -90.0, 90.0)
+            longitude = _coordinate(center.get("lon"), -180.0, 180.0)
+            if latitude is not None and longitude is not None:
+                source = source or "nominatim_country_center"
+                approximate = True
+
+    if latitude is None or longitude is None:
+        return result
+
+    precision = result.get("precision_meters", result.get("precision_m"))
+    try:
+        precision = float(precision) if precision is not None else None
+    except (TypeError, ValueError):
+        precision = None
+    if precision is None or not math.isfinite(precision) or precision <= 0:
+        precision = 500_000.0 if approximate else 10_000.0
+
+    result.update({
+        "latitude": latitude,
+        "longitude": longitude,
+        "precision_meters": precision,
+        "coordinate_source": source or "osint_fusion",
+        "is_approximate": approximate,
+    })
+    return result
 
 
 # ─── Weighted fusion ─────────────────────────────────────────────────────────
@@ -23,7 +88,14 @@ def fuse_geolocation(geo_points: list) -> Optional[dict]:
     Fuse multiple {lat, lon, precision_m, source} dicts into one.
     Returns None if no valid points.
     """
-    valid = [p for p in (geo_points or []) if p and p.get("lat") and p.get("lon")]
+    valid = []
+    for point in geo_points or []:
+        if not isinstance(point, dict):
+            continue
+        lat = _coordinate(point.get("lat"), -90.0, 90.0)
+        lon = _coordinate(point.get("lon"), -180.0, 180.0)
+        if lat is not None and lon is not None:
+            valid.append({**point, "lat": lat, "lon": lon})
     if not valid:
         return None
 
@@ -34,14 +106,16 @@ def fuse_geolocation(geo_points: list) -> Optional[dict]:
     lon = sum(float(p["lon"]) * w for p, w in zip(valid, weights)) / total_w
     precision = round(1000.0 / total_w, 1)
 
-    return {
+    return normalize_fused_geo({
         "latitude": round(lat, 6),
         "longitude": round(lon, 6),
         "precision_meters": precision,
         "method": "weighted_inverse_precision",
         "sources_count": len(valid),
         "sources": [p.get("source", "unknown") for p in valid],
-    }
+        "coordinate_source": "weighted_osint_fusion",
+        "is_approximate": any(p.get("is_approximate", False) for p in valid),
+    })
 
 
 # ─── Per-tool extraction ──────────────────────────────────────────────────────
