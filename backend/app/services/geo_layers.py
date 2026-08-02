@@ -166,13 +166,19 @@ def fuse_three_layers(layer1: Optional[Dict], layer2: Optional[Dict]) -> Optiona
         coords = nominatim_geocode(city_name, country_name)
         if coords:
             result.update(coords)
-            confidence_score += 40  # GPS coordinates add 40%
+            result["coordinate_source"] = "nominatim_city"
+            result["is_approximate"] = True
+            result["precision_m"] = 25_000
+            confidence_score += 40  # City centroid, not handset GPS.
     elif country_name:
         # Fallback: geocode just the country to get approximate center
         time.sleep(random.uniform(0.5, 1.5))
         coords = nominatim_geocode(country_name)
         if coords:
             result["country_center"] = coords
+            result["coordinate_source"] = "nominatim_country_center"
+            result["is_approximate"] = True
+            result["precision_m"] = 500_000
             confidence_score += 10  # Country center is lower confidence
     
     result["confidence"] = min(confidence_score, 100)
