@@ -4,6 +4,7 @@ Each run_<tool> function returns a dict with the raw results.
 """
 import json
 import logging
+import os
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,53 @@ def _conda(cmd: list, timeout: int = TIMEOUT_DEFAULT, cwd: Optional[str] = None)
         return {"error": f"timeout after {timeout}s", "returncode": -1}
     except FileNotFoundError as exc:
         return {"error": f"command not found: {exc}", "returncode": -1}
+
+
+def _source_cli(
+    source_dir: Path,
+    module: str,
+    args: list[str],
+    timeout: int = TIMEOUT_DEFAULT,
+) -> dict:
+    """Run a local Python tool source tree without installing it globally."""
+    if not source_dir.is_dir():
+        return {
+            "error": f"source directory not found: {source_dir}",
+            "returncode": -1,
+        }
+
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(source_dir), env.get("PYTHONPATH", "")])
+    )
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        proc = subprocess.run(
+            [CONDA_PYTHON, "-c", f"from {module}.core import main; main()", *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=source_dir,
+            env=env,
+        )
+        return {
+            "stdout": proc.stdout.strip(),
+            "stderr": proc.stderr.strip(),
+            "returncode": proc.returncode,
+        }
+    except subprocess.TimeoutExpired:
+        return {"error": f"timeout after {timeout}s", "returncode": -1}
+    except (FileNotFoundError, OSError) as exc:
+        return {"error": str(exc), "returncode": -1}
+
+
+def _positive_result_lines(output: str, legend: str) -> list[str]:
+    """Return actual positive matches while excluding a CLI legend line."""
+    return [
+        line.strip()
+        for line in output.splitlines()
+        if line.strip().startswith("[+] ") and line.strip() != legend
+    ]
 
 
 # ─── Individual wrappers ──────────────────────────────────────────────────────
@@ -180,21 +228,23 @@ def run_maigret(target: str) -> dict:
 
 
 def run_holehe(target: str) -> dict:
-    """Run holehe for email-based account checking."""
-    result = _conda(
-        ["holehe", target, "--no-color"],
+    """Run Holehe directly from the authorized local source tree."""
+    result = _source_cli(
+        PENTEST_DIR / "holehe",
+        "holehe",
+        [target, "--only-used", "--no-color", "--no-clear", "-T", "10"],
         timeout=TIMEOUT_DEFAULT,
-        cwd=str(PENTEST_DIR / "holehe"),
     )
-    # Parse output lines like: [+] twitter.com - Registered
-    lines = result.get("stdout", "").splitlines()
-    found = []
-    not_found = []
-    for line in lines:
-        if "[+]" in line:
-            found.append(line.strip())
-        elif "[-]" in line:
-            not_found.append(line.strip())
+    # Parse output lines like: [+] twitter.com - Registered.
+    output = result.get("stdout", "")
+    lines = output.splitlines()
+    found = _positive_result_lines(output, "[+] Email used")
+    not_found = [
+        line.strip()
+        for line in lines
+        if line.strip().startswith("[-] ")
+        and line.strip() != "[-] Email not used"
+    ]
     payload = {
         "raw": result.get("stdout", ""),
         "found": found,
@@ -208,14 +258,33 @@ def run_holehe(target: str) -> dict:
 
 
 def run_ignorant(target: str) -> dict:
-    """Run ignorant for phone number account checking."""
-    result = _conda(
-        ["python3", "-m", "ignorant", target, "--no-color"],
+    """Run Ignorant directly from source with a parsed international number."""
+    try:
+        import phonenumbers
+        parsed = phonenumbers.parse(target, None)
+        country_code = f"+{parsed.country_code}"
+        national_number = str(parsed.national_number)
+    except Exception as exc:
+        return {"error": f"invalid international phone number: {exc}", "returncode": -1}
+
+    result = _source_cli(
+        PENTEST_DIR / "ignorant",
+        "ignorant",
+        [
+            country_code,
+            national_number,
+            "--only-used",
+            "--no-color",
+            "--no-clear",
+            "-T",
+            "10",
+        ],
         timeout=TIMEOUT_DEFAULT,
-        cwd=str(PENTEST_DIR / "ignorant"),
     )
-    lines = result.get("stdout", "").splitlines()
-    found = [l.strip() for l in lines if "[+]" in l]
+    found = _positive_result_lines(
+        result.get("stdout", ""),
+        "[+] Phone number used",
+    )
     payload = {
         "raw": result.get("stdout", ""),
         "found": found,

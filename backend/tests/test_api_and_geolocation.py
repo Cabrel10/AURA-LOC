@@ -1,6 +1,10 @@
+from pathlib import Path
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.cli_tools import _positive_result_lines, _source_cli
 from app.services.geolocation import fuse_geolocation, normalize_fused_geo
 from app.tasks import _tool_failure
 
@@ -95,3 +99,37 @@ def test_tool_failures_are_not_reported_as_done():
     assert _tool_failure({"status": "error", "error": "invalid target"}) == "invalid target"
     assert _tool_failure({"returncode": 2, "stderr": "bad flags"}) == "bad flags"
     assert _tool_failure({"returncode": 0, "found": []}) is None
+
+
+def test_source_cli_uses_local_pythonpath(monkeypatch, tmp_path):
+    observed = {}
+
+    def fake_run(command, **kwargs):
+        observed["command"] = command
+        observed.update(kwargs)
+        return SimpleNamespace(stdout="ok\n", stderr="", returncode=0)
+
+    monkeypatch.setattr("app.services.cli_tools.subprocess.run", fake_run)
+    result = _source_cli(tmp_path, "holehe", ["--help"], timeout=7)
+
+    assert result == {"stdout": "ok", "stderr": "", "returncode": 0}
+    assert observed["command"][-1] == "--help"
+    assert observed["cwd"] == tmp_path
+    assert observed["timeout"] == 7
+    assert observed["env"]["PYTHONPATH"].split(":")[0] == str(tmp_path)
+    assert observed["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
+
+
+def test_source_cli_reports_missing_source_directory():
+    result = _source_cli(Path("/definitely/missing/aura-tool"), "holehe", [])
+    assert result["returncode"] == -1
+    assert result["error"].startswith("source directory not found:")
+
+
+def test_cli_legends_are_not_counted_as_positive_results():
+    output = "\n".join([
+        "[+] github.com",
+        "[+] Email used",
+        "[-] Email not used",
+    ])
+    assert _positive_result_lines(output, "[+] Email used") == ["[+] github.com"]
