@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="AURA-LOC, tableau de bord OSINT et géolocalisation approximative">
+  <title>AURA-LOC | Dashboard OSINT</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">AL</span>
+        <div>
+          <h1>AURA-LOC</h1>
+          <p>OSINT Investigation Console</p>
+        </div>
+      </div>
+      <div class="service-state"><span id="health-dot" class="status-dot"></span><span id="health-label">Connexion API...</span></div>
+      <nav><a href="/docs" target="_blank" rel="noopener">Documentation API</a></nav>
+    </header>
+
+    <main class="dashboard">
+      <section class="hero-panel">
+        <div>
+          <p class="eyebrow">Investigation autorisée uniquement</p>
+          <h2>Nouvelle analyse OSINT</h2>
+          <p class="hero-copy">Lancez les outils disponibles, suivez leur progression et consultez la géolocalisation estimée avec sa provenance et sa précision.</p>
+        </div>
+        <div class="stats-grid" aria-label="Statistiques des analyses">
+          <article><strong id="stat-total">0</strong><span>Total</span></article>
+          <article><strong id="stat-running">0</strong><span>En cours</span></article>
+          <article><strong id="stat-completed">0</strong><span>Terminés</span></article>
+          <article><strong id="stat-errors">0</strong><span>Erreurs</span></article>
+        </div>
+      </section>
+
+      <div id="notice" class="notice hidden" role="alert"></div>
+
+      <section class="workspace-grid">
+        <article class="panel scan-builder">
+          <div class="panel-heading"><div><span class="step">01</span><h3>Configurer le scan</h3></div></div>
+          <form id="scan-form">
+            <label for="target">Cible</label>
+            <input id="target" name="target" required maxlength="320" autocomplete="off" placeholder="+237..., email@domaine.tld, utilisateur ou domaine">
+
+            <label>Type de cible</label>
+            <div id="target-types" class="segmented" role="radiogroup">
+              <button type="button" data-type="phone" class="active">Téléphone</button>
+              <button type="button" data-type="email">Email</button>
+              <button type="button" data-type="username">Utilisateur</button>
+              <button type="button" data-type="domain">Domaine</button>
+            </div>
+
+            <div class="field-row">
+              <label>Outils OSINT</label>
+              <button id="preset-button" class="text-button" type="button">Appliquer le profil recommandé</button>
+            </div>
+            <div id="tools-grid" class="tools-grid" aria-live="polite"></div>
+
+            <label class="consent-row"><input id="authorized" type="checkbox" required><span>Je confirme être autorisé à analyser cette cible.</span></label>
+            <button id="submit-button" class="btn btn-primary submit-button" type="submit">Lancer l'analyse</button>
+          </form>
+        </article>
+
+        <article class="panel live-panel">
+          <div class="panel-heading"><div><span class="step">02</span><h3>Suivi en direct</h3></div><span id="job-status" class="badge badge-pending">En attente</span></div>
+          <div id="empty-state" class="empty-state"><div class="radar"><span></span></div><h4>Aucun scan sélectionné</h4><p>Lancez une analyse ou ouvrez un scan récent.</p></div>
+          <div id="job-view" class="hidden">
+            <div class="job-meta"><div><span>ID</span><strong id="job-id">-</strong></div><div><span>Cible</span><strong id="job-target">-</strong></div><div><span>Type</span><strong id="job-type">-</strong></div></div>
+            <div class="progress-meta"><span>Progression des outils</span><strong id="progress-label">0 / 0</strong></div>
+            <div class="progress-track"><span id="progress-bar"></span></div>
+            <div id="geo-card" class="geo-card hidden">
+              <div class="geo-heading"><div><span class="step">GEO</span><h4>Position estimée</h4></div><span id="geo-approx" class="badge badge-warning">Approximation</span></div>
+              <div class="geo-grid"><div><span>Latitude</span><strong id="geo-lat">-</strong></div><div><span>Longitude</span><strong id="geo-lon">-</strong></div><div><span>Précision</span><strong id="geo-precision">-</strong></div><div><span>Source</span><strong id="geo-source">-</strong></div></div>
+              <a id="maps-link" class="btn btn-secondary" target="_blank" rel="noopener">Ouvrir dans Google Maps</a>
+            </div>
+            <div class="result-heading"><h4>Résultats par outil</h4><button id="refresh-job" type="button" class="text-button">Actualiser</button></div>
+            <div id="tool-results" class="tool-results"></div>
+          </div>
+        </article>
+      </section>
+
+      <section class="panel history-panel">
+        <div class="panel-heading"><div><span class="step">03</span><h3>Historique récent</h3></div><button id="refresh-history" type="button" class="text-button">Actualiser</button></div>
+        <div class="table-wrap"><table><thead><tr><th>ID</th><th>Cible</th><th>Type</th><th>État</th><th>Créé le</th><th></th></tr></thead><tbody id="history-body"><tr><td colspan="6" class="muted">Chargement...</td></tr></tbody></table></div>
+      </section>
+    </main>
+  </div>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>
