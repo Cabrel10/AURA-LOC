@@ -6,6 +6,7 @@ import json
 import logging
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -301,27 +302,52 @@ def run_digi_netra(target: str) -> dict:
 
 
 def run_detectdee(target: str) -> dict:
-    """Run DetectDee (Go binary) for username detection."""
-    binary = PENTEST_DIR / "DetectDee" / "detectdee"
+    """Run the installed DetectDee ``detect`` command for a username."""
+    tool_dir = PENTEST_DIR / "DetectDee"
+    binary = tool_dir / "detectdee"
     if not binary.exists():
-        return {"error": "DetectDee binary not compiled. Run: cd /home/ubuntu/pentest/DetectDee && go build -o detectdee"}
+        return {"error": "DetectDee binary is not compiled", "returncode": -1}
+
+    runtime_dir = Path(__file__).resolve().parents[2] / "data" / "tool_runtime"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    output_path = None
     try:
+        with tempfile.NamedTemporaryFile(
+            prefix="detectdee_",
+            suffix=".txt",
+            dir=runtime_dir,
+            delete=False,
+        ) as output_file:
+            output_path = Path(output_file.name)
+
         proc = subprocess.run(
-            [str(binary), "search", "-u", target, "--json"],
+            [
+                str(binary), "detect", "-n", target,
+                "--timeout", "10", "--retry", "1",
+                "--output", str(output_path),
+            ],
             capture_output=True,
             text=True,
             timeout=TIMEOUT_DEFAULT,
+            cwd=tool_dir,
         )
-        if proc.returncode == 0 and proc.stdout:
-            try:
-                return json.loads(proc.stdout)
-            except json.JSONDecodeError:
-                pass
-        return {"stdout": proc.stdout, "stderr": proc.stderr, "returncode": proc.returncode}
+        result_text = output_path.read_text(errors="replace") if output_path.exists() else ""
+        result = {
+            "stdout": proc.stdout,
+            "stderr": proc.stderr,
+            "returncode": proc.returncode,
+            "results": result_text,
+        }
+        if proc.returncode != 0:
+            result["error"] = proc.stderr.strip() or proc.stdout.strip() or "DetectDee failed"
+        return result
     except subprocess.TimeoutExpired:
-        return {"error": f"detectdee timeout after {TIMEOUT_DEFAULT}s"}
+        return {"error": f"DetectDee timeout after {TIMEOUT_DEFAULT}s", "returncode": -1}
     except Exception as exc:
-        return {"error": str(exc)}
+        return {"error": str(exc), "returncode": -1}
+    finally:
+        if output_path is not None:
+            output_path.unlink(missing_ok=True)
 
 
 # ─── Legacy dispatcher ────────────────────────────────────────────────────────
