@@ -42,13 +42,16 @@ def _execute_full_scan(job_id: int):
         job.updated_at = datetime.utcnow()
         db.commit()
 
-        # ── ROUTE: Phone scans use FusionEngine ──────────────────────────────
-        if job.target_type == "phone":
-            logger.info(f"[Job {job_id}] Phone target detected → Using FusionEngine")
-            _run_fused_scan(job, db, job_id)
-        else:
-            logger.info(f"[Job {job_id}] {job.target_type} target → Using classic parallel")
-            _run_classic_scan(job, db, job_id)
+        # Execute exactly the tools selected by the operator. The historical
+        # phone FusionEngine silently added tools and left pre-created rows in
+        # ``pending`` forever, so it is not used by the public job workflow.
+        logger.info(
+            "[Job %s] Running selected %s tools: %s",
+            job_id,
+            job.target_type,
+            job.tools,
+        )
+        _run_classic_scan(job, db, job_id)
 
     except Exception as exc:
         logger.exception(f"[Job {job_id}] Fatal error: {exc}")
@@ -212,21 +215,31 @@ def _run_classic_scan(job: "ScanJob", db: "SessionLocal", job_id: int):
             db.commit()
             db.refresh(tool_result)
 
+        tool_result.status = "running"
+        tool_result.updated_at = datetime.utcnow()
+        db.commit()
+
         t0 = time.time()
         try:
             logger.info(f"[Job {job_id}] Running {tool_name} on '{job.target}'")
             raw = run_tool(tool_name, job.target, job.target_type)
-            geo = extract_geo(raw, tool_name)
-            confidence = _score(raw)
-
             tool_result.raw_data = raw
-            tool_result.geo_data = geo
-            tool_result.confidence = confidence
-            tool_result.status = "done"
             tool_result.duration_s = round(time.time() - t0, 2)
 
-            if geo:
-                geo_points.append(geo)
+            failure = _tool_failure(raw)
+            if failure:
+                tool_result.status = "error"
+                tool_result.confidence = 0
+                tool_result.geo_data = None
+                logger.warning("[Job %s] %s failed: %s", job_id, tool_name, failure)
+            else:
+                geo = extract_geo(raw, tool_name)
+                confidence = _score(raw)
+                tool_result.geo_data = geo
+                tool_result.confidence = confidence
+                tool_result.status = "done"
+                if geo:
+                    geo_points.append(geo)
 
         except Exception as exc:
             logger.exception(f"[Job {job_id}] {tool_name} failed: {exc}")
@@ -236,12 +249,44 @@ def _run_classic_scan(job: "ScanJob", db: "SessionLocal", job_id: int):
 
         db.commit()
 
-    # ── Fuse all geo points ──────────────────────────────────────────────
+    # ── Fuse all geo points and derive an honest aggregate status ───────
     job.fused_geo = normalize_fused_geo(fuse_geolocation(geo_points)) if geo_points else None
-    job.status = "completed"
+    results = db.query(ToolResult).filter(ToolResult.job_id == job_id).all()
+    error_count = sum(1 for result in results if result.status == "error")
+    if results and error_count == len(results):
+        job.status = "error"
+        job.error_msg = "All selected tools failed; inspect per-tool errors"
+    else:
+        job.status = "completed"
+        job.error_msg = (
+            f"{error_count} selected tool(s) failed; inspect per-tool errors"
+            if error_count
+            else None
+        )
     job.updated_at = datetime.utcnow()
     db.commit()
-    logger.info(f"[Job {job_id}] Classic scan complete. Geo: {job.fused_geo}")
+    logger.info(
+        "[Job %s] Scan complete: status=%s errors=%s/%s geo=%s",
+        job_id,
+        job.status,
+        error_count,
+        len(results),
+        job.fused_geo,
+    )
+
+
+def _tool_failure(data: dict) -> str | None:
+    """Return a failure reason when a wrapper reports an unsuccessful run."""
+    if not isinstance(data, dict):
+        return "tool returned a non-object response"
+    if data.get("status") == "error":
+        return str(data.get("error") or "tool reported status=error")
+    if data.get("error"):
+        return str(data["error"])
+    returncode = data.get("returncode")
+    if returncode not in (None, 0):
+        return str(data.get("stderr") or f"process exited with code {returncode}")
+    return None
 
 
 def _score(data: dict) -> int:
