@@ -261,14 +261,18 @@ async def tools_status(db: Session = Depends(get_db)):
         terminal = [row for row in rows if row.status in {"done", "error"}]
         successful = sum(1 for row in terminal if row.status == "done")
         durations = [row.duration_s for row in terminal if row.duration_s is not None]
+        success_rate = round(successful / len(terminal), 3) if terminal else None
         payload.append({
             "tool": tool,
-            "available": True,
+            "registered": True,
+            # ``None`` means no runtime evidence yet. Never label an untested
+            # command operational merely because a Python wrapper exists.
+            "available": successful > 0 if terminal else None,
             "target_types": sorted(TOOL_TARGET_TYPES[tool]),
             "sample_size": len(terminal),
-            "success_rate": round(successful / len(terminal), 3) if terminal else None,
+            "success_rate": success_rate,
             "average_duration_s": round(sum(durations) / len(durations), 2) if durations else None,
-            "temporarily_degraded": len(terminal) >= 3 and successful / len(terminal) < 0.25,
+            "temporarily_degraded": len(terminal) >= 3 and success_rate < 0.25,
         })
     return {"tools": payload}
 

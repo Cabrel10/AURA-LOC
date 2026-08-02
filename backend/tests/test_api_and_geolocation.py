@@ -91,7 +91,8 @@ def test_dashboard_and_supporting_endpoints_are_available():
     assert client.get("/api/scans").status_code == 200
     status = client.get("/api/tools/status")
     assert status.status_code == 200
-    assert all(item["available"] for item in status.json()["tools"])
+    assert all(item["registered"] for item in status.json()["tools"])
+    assert all(item["available"] in {True, False, None} for item in status.json()["tools"])
 
 
 def test_target_normalization_and_adaptive_compatibility():
