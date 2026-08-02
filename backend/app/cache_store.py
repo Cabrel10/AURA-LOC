@@ -91,6 +91,14 @@ def load_job_result(job_id: int) -> Optional[Dict[str, Any]]:
     return result
 
 
+def delete_job_result(job_id: int) -> None:
+    """Remove one cached result so reused database IDs cannot inherit stale data."""
+    cache = _read_cache()
+    if cache.pop(str(job_id), None) is not None:
+        _write_cache(cache)
+        logger.info("Job %s removed from cache", job_id)
+
+
 def clear_cache():
     """Clear entire cache (for testing)."""
     _write_cache({})
