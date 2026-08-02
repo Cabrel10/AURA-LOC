@@ -104,7 +104,10 @@ def fuse_geolocation(geo_points: list) -> Optional[dict]:
 
     lat = sum(float(p["lat"]) * w for p, w in zip(valid, weights)) / total_w
     lon = sum(float(p["lon"]) * w for p, w in zip(valid, weights)) / total_w
-    precision = round(1000.0 / total_w, 1)
+    # Inverse-precision weights have units 1/metre, so the combined uncertainty
+    # is ``1 / Σw``. The previous extra factor of 1000 inflated 500 km to
+    # 500,000 km in the dashboard.
+    precision = round(1.0 / total_w, 1)
 
     return normalize_fused_geo({
         "latitude": round(lat, 6),

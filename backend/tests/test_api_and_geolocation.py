@@ -67,6 +67,7 @@ def test_weighted_fusion_accepts_valid_zero_coordinates():
 
     assert fused["latitude"] == 0.5
     assert fused["longitude"] == 0.5
+    assert fused["precision_meters"] == 500.0
     assert fused["coordinate_source"] == "weighted_osint_fusion"
 
 
