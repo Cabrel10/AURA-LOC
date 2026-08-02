@@ -14,7 +14,8 @@ logger = logging.getLogger(__name__)
 
 PENTEST_DIR = Path("/home/ubuntu/pentest")
 CONDA_PYTHON = "/home/ubuntu/webapp/MORNINGSTAR/miniconda3/envs/trading_env/bin/python"
-CONDA_RUN = ["conda", "run", "--no-capture-output", "-n", "trading_env"]
+CONDA_BIN = "/home/ubuntu/webapp/MORNINGSTAR/miniconda3/bin/conda"
+CONDA_RUN = [CONDA_BIN, "run", "--no-capture-output", "-n", "trading_env"]
 
 TIMEOUT_DEFAULT = 120
 TIMEOUT_LONG = 240
@@ -194,12 +195,16 @@ def run_holehe(target: str) -> dict:
             found.append(line.strip())
         elif "[-]" in line:
             not_found.append(line.strip())
-    return {
+    payload = {
         "raw": result.get("stdout", ""),
         "found": found,
         "not_found": not_found,
         "total_found": len(found),
+        "returncode": result.get("returncode"),
     }
+    if result.get("error") or result.get("returncode") not in (None, 0):
+        payload["error"] = result.get("error") or result.get("stderr") or "Holehe failed"
+    return payload
 
 
 def run_ignorant(target: str) -> dict:
@@ -211,11 +216,15 @@ def run_ignorant(target: str) -> dict:
     )
     lines = result.get("stdout", "").splitlines()
     found = [l.strip() for l in lines if "[+]" in l]
-    return {
+    payload = {
         "raw": result.get("stdout", ""),
         "found": found,
         "total_found": len(found),
+        "returncode": result.get("returncode"),
     }
+    if result.get("error") or result.get("returncode") not in (None, 0):
+        payload["error"] = result.get("error") or result.get("stderr") or "Ignorant failed"
+    return payload
 
 
 def run_theharvester(target: str) -> dict:
@@ -383,7 +392,7 @@ def run_tool(tool_name: str, target: str, target_type: str = "phone") -> dict:
 
     runner = _LEGACY_RUNNERS.get(name)
     if not runner:
-        available = list(_LEGACY_RUNNERS.keys()) + ["cb-phonehunter", "telespotter", "blackbird", "ghostintel"]
+        available = list(_LEGACY_RUNNERS.keys())
         raise ValueError(f"Unknown tool: {tool_name}. Available: {available}")
 
     logger.info(f"[{tool_name}] target={target!r} type={target_type}")
