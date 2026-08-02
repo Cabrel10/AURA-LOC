@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services.cli_tools import _positive_result_lines, _source_cli
 from app.services.geolocation import fuse_geolocation, normalize_fused_geo
-from app.tasks import _tool_failure
+from app.tasks import _score, _tool_failure
 
 
 client = TestClient(app)
@@ -99,6 +99,13 @@ def test_tool_failures_are_not_reported_as_done():
     assert _tool_failure({"status": "error", "error": "invalid target"}) == "invalid target"
     assert _tool_failure({"returncode": 2, "stderr": "bad flags"}) == "bad flags"
     assert _tool_failure({"returncode": 0, "found": []}) is None
+
+
+def test_empty_successful_results_have_zero_confidence():
+    assert _score({"found": [], "total_found": 0, "returncode": 0}) == 0
+    assert _score({"filtered_results": {}, "filtered_count": 0}) == 0
+    assert _score({"found": False, "raw_data": {}}) == 0
+    assert _score({"found": ["[+] example.com"], "returncode": 0}) == 50
 
 
 def test_source_cli_uses_local_pythonpath(monkeypatch, tmp_path):

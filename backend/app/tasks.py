@@ -290,9 +290,20 @@ def _tool_failure(data: dict) -> str | None:
 
 
 def _score(data: dict) -> int:
-    """Heuristic confidence score 0-100 based on result richness."""
+    """Heuristic confidence score based on actual findings, not metadata keys."""
     if not data or "error" in data:
         return 0
+
+    # Successful execution with no match is still ``done``, but it must not
+    # imply evidentiary confidence merely because the wrapper returned several
+    # metadata fields (raw, returncode, empty lists, counters, and so on).
+    if data.get("total_found") == 0 or data.get("filtered_count") == 0:
+        return 0
+    if "found" in data and not data["found"]:
+        return 0
+    if data.get("found") is False:
+        return 0
+
     keys = len(data)
     if keys >= 10:
         return 90
