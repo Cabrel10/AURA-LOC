@@ -3,6 +3,7 @@ Router /api/scan — start & monitor scan jobs.
 """
 import os
 import logging
+import threading
 from typing import List, Optional
 from datetime import datetime
 
@@ -94,6 +95,60 @@ class JobStatusResponse(BaseModel):
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
+@router.get("/stats")
+async def get_stats(db: Session = Depends(get_db)):
+    """Return dashboard counters from persistent jobs."""
+    total = db.query(ScanJob).count()
+    completed = db.query(ScanJob).filter(ScanJob.status == "completed").count()
+    running = db.query(ScanJob).filter(ScanJob.status.in_(["pending", "running"])).count()
+    errors = db.query(ScanJob).filter(ScanJob.status == "error").count()
+    return {
+        "total": total,
+        "completed": completed,
+        "running": running,
+        "errors": errors,
+    }
+
+
+@router.get("/scans")
+async def list_scans(
+    page: int = 1,
+    per_page: int = 20,
+    db: Session = Depends(get_db),
+):
+    """List recent scans for the dashboard without exposing a dynamic route."""
+    page = max(page, 1)
+    per_page = min(max(per_page, 1), 100)
+    query = db.query(ScanJob).order_by(ScanJob.created_at.desc())
+    total = query.count()
+    jobs = query.offset((page - 1) * per_page).limit(per_page).all()
+    return {
+        "items": [
+            {
+                "job_id": job.id,
+                "target": job.target,
+                "target_type": job.target_type,
+                "status": job.status,
+                "tools": job.tools or [],
+                "fused_geo": normalize_fused_geo(job.fused_geo),
+                "created_at": job.created_at,
+                "updated_at": job.updated_at,
+                "error_msg": job.error_msg,
+            }
+            for job in jobs
+        ],
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+    }
+
+
+@router.get("/tools")
+async def list_tools():
+    """Expose the supported tools and safe dashboard presets."""
+    return {"tools": VALID_TOOLS, "presets": TOOL_PRESETS}
+
+
 @router.post("/", response_model=ScanResponse, status_code=202, include_in_schema=False)
 @router.post("/scan", response_model=ScanResponse, status_code=202)
 async def start_scan(request: ScanRequest, db: Session = Depends(get_db)):
@@ -118,18 +173,32 @@ async def start_scan(request: ScanRequest, db: Session = Depends(get_db)):
         db.add(ToolResult(job_id=job.id, tool_name=tool, status="pending"))
     db.commit()
 
-    # Kick off Celery task (lazy import to avoid circular deps)
-    try:
-        from ..tasks import run_full_scan
-        run_full_scan.delay(job.id)
-        logger.info(f"Celery task dispatched for job {job.id}")
-    except Exception as exc:
-        # If Redis/Celery unavailable, run synchronously in background thread
-        logger.warning(f"Celery unavailable ({exc}), running in thread")
-        import threading
+    # Standalone deployments default to an in-process worker. Calling
+    # Celery.delay() can succeed while no worker is consuming the queue, leaving
+    # jobs pending forever. Celery is therefore opt-in via USE_CELERY=1.
+    if os.getenv("USE_CELERY", "0").lower() in {"1", "true", "yes"}:
+        try:
+            from ..tasks import run_full_scan
+            run_full_scan.delay(job.id)
+            logger.info(f"Celery task dispatched for job {job.id}")
+        except Exception as exc:
+            logger.warning(f"Celery unavailable ({exc}), running in thread")
+            from ..tasks import _execute_full_scan
+            threading.Thread(
+                target=_execute_full_scan,
+                args=(job.id,),
+                daemon=True,
+                name=f"aura-scan-{job.id}",
+            ).start()
+    else:
         from ..tasks import _execute_full_scan
-        t = threading.Thread(target=_execute_full_scan, args=(job.id,), daemon=True)
-        t.start()
+        threading.Thread(
+            target=_execute_full_scan,
+            args=(job.id,),
+            daemon=True,
+            name=f"aura-scan-{job.id}",
+        ).start()
+        logger.info(f"Local scan worker started for job {job.id}")
 
     return ScanResponse(
         job_id=job.id,
