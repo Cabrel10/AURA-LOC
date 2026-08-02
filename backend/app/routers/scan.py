@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import ScanJob, ToolResult
-from ..cache_store import load_job_result
+from ..cache_store import delete_job_result, load_job_result
 from ..services.geolocation import normalize_fused_geo
 
 logger = logging.getLogger(__name__)
@@ -167,6 +167,10 @@ async def start_scan(request: ScanRequest, db: Session = Depends(get_db)):
     db.add(job)
     db.commit()
     db.refresh(job)
+
+    # A database recreated with IDs starting at 1 must never inherit an older
+    # JSON cache entry carrying another target's status or geolocation.
+    delete_job_result(job.id)
 
     # Pre-create ToolResult rows so the UI can show progress immediately
     for tool in selected_tools:
@@ -328,3 +332,4 @@ async def delete_job(job_id: int = Path(..., gt=0), db: Session = Depends(get_db
     db.query(ToolResult).filter(ToolResult.job_id == job_id).delete()
     db.delete(job)
     db.commit()
+    delete_job_result(job_id)
