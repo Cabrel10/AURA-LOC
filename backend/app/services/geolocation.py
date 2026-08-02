@@ -152,19 +152,37 @@ def _from_phoneinfoga(data: dict) -> Optional[dict]:
     }
     We use the MCC/MNC → country code → rough centroid.
     """
-    # Try direct lat/lon if present (e.g. from a future API version)
-    if "lat" in data and "lon" in data:
-        return {"lat": data["lat"], "lon": data["lon"], "precision_m": 50000, "source": "phoneinfoga_direct"}
+    # The CLI wrapper returns parsed fields under ``raw_data`` while older API
+    # responses used ``results.numverify``. Accept both without losing provenance.
+    payload = data.get("raw_data", data)
+    if not isinstance(payload, dict):
+        return None
 
-    # Fallback: country centroid from numverify
-    results = data.get("results", {})
-    numverify = results.get("numverify", {})
-    country_code = numverify.get("country_code", "")
+    # Try direct lat/lon if present (e.g. from a future API version)
+    if "lat" in payload and "lon" in payload:
+        return {
+            "lat": payload["lat"],
+            "lon": payload["lon"],
+            "precision_m": 50_000,
+            "source": "phoneinfoga_direct",
+            "is_approximate": False,
+        }
+
+    # Fallback: country centroid from either parsed CLI output or numverify.
+    results = payload.get("results", {})
+    numverify = results.get("numverify", {}) if isinstance(results, dict) else {}
+    country_code = payload.get("country_code") or payload.get("country") or numverify.get("country_code", "")
     if country_code:
-        centroid = _COUNTRY_CENTROIDS.get(country_code.upper())
+        centroid = _COUNTRY_CENTROIDS.get(str(country_code).upper())
         if centroid:
-            return {"lat": centroid[0], "lon": centroid[1],
-                    "precision_m": 300000, "source": "phoneinfoga_country"}
+            return {
+                "lat": centroid[0],
+                "lon": centroid[1],
+                "precision_m": 500_000,
+                "source": "phoneinfoga_country_centroid",
+                "country_code": str(country_code).upper(),
+                "is_approximate": True,
+            }
     return None
 
 

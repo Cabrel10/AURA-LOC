@@ -5,6 +5,7 @@ const state = {
   tools: [],
   presets: {},
   currentJobId: null,
+  currentJobPayload: null,
   pollTimer: null,
 };
 
@@ -163,6 +164,22 @@ async function loadHistory() {
   }
 }
 
+function resultSummary(result) {
+  const raw = result.raw_data && typeof result.raw_data === 'object' ? result.raw_data : {};
+  const payload = raw.raw_data && typeof raw.raw_data === 'object' ? raw.raw_data : raw;
+  if (result.status === 'pending') return 'En attente de lancement.';
+  if (result.status === 'running') return 'Source en cours d’exécution.';
+  const error = raw.error || payload.error;
+  if (error) return `Échec: ${error}`;
+  const found = Array.isArray(payload.found) ? payload.found : (Array.isArray(raw.found) ? raw.found : []);
+  const count = payload.total_found ?? raw.total_found ?? payload.filtered_count ?? raw.filtered_count;
+  if (found.length) return `${found.length} correspondance(s): ${found.slice(0, 5).join(', ')}`;
+  if (Number.isFinite(count)) return `${count} correspondance(s) vérifiée(s).`;
+  if (payload.country) return `Pays détecté: ${payload.country}.`;
+  if (raw.found === true) return 'La source a retourné des informations exploitables.';
+  return result.status === 'done' ? 'Exécution réussie, aucune observation positive structurée.' : 'Aucun résultat disponible.';
+}
+
 function renderJob(job, tools) {
   $('#empty-state').classList.add('hidden');
   $('#job-view').classList.remove('hidden');
@@ -178,6 +195,25 @@ function renderJob(job, tools) {
   const percent = total ? Math.min(100, Math.round((completed / total) * 100)) : 0;
   $('#progress-label').textContent = `${completed} / ${total}`;
   $('#progress-bar').style.width = `${percent}%`;
+
+  const message = $('#job-message');
+  if (job.error_msg) {
+    message.textContent = job.error_msg;
+    message.classList.remove('hidden');
+    message.classList.toggle('job-message-error', job.status === 'error');
+  } else {
+    message.textContent = '';
+    message.classList.add('hidden');
+    message.classList.remove('job-message-error');
+  }
+
+  const context = job.context || {};
+  const hasContext = context.country || context.country_code || context.carrier || job.confidence;
+  $('#context-card').classList.toggle('hidden', !hasContext);
+  $('#context-country').textContent = context.country || '-';
+  $('#context-country-code').textContent = context.country_code || '-';
+  $('#context-carrier').textContent = context.carrier || '-';
+  $('#context-confidence').textContent = `${job.confidence || 0}%`;
 
   const geoCard = $('#geo-card');
   if (job.fused_geo && Number.isFinite(job.fused_geo.latitude) && Number.isFinite(job.fused_geo.longitude)) {
@@ -209,10 +245,19 @@ function renderJob(job, tools) {
     summary.append(name, metadata);
     const meta = document.createElement('p');
     meta.className = 'result-meta';
-    meta.textContent = `Confiance: ${result.confidence || 0}% | Durée: ${result.duration_s || 0}s`;
+    const duration = result.duration_s == null ? '—' : `${Number(result.duration_s).toFixed(2)}s`;
+    meta.textContent = `Confiance: ${result.confidence ?? 0}% | Durée: ${duration}`;
+    const digest = document.createElement('p');
+    digest.className = `result-digest ${result.status === 'error' ? 'result-digest-error' : ''}`;
+    digest.textContent = resultSummary(result);
+    const rawDetails = document.createElement('details');
+    rawDetails.className = 'raw-result';
+    const rawSummary = document.createElement('summary');
+    rawSummary.textContent = 'Données techniques brutes';
     const pre = document.createElement('pre');
     pre.textContent = JSON.stringify(result.raw_data || {}, null, 2);
-    details.append(summary, meta, pre);
+    rawDetails.append(rawSummary, pre);
+    details.append(summary, meta, digest, rawDetails);
     container.append(details);
   });
   if (!tools || !tools.length) {
@@ -228,6 +273,7 @@ async function fetchJob(jobId) {
     api(`/api/scan/${jobId}`),
     api(`/api/scan/${jobId}/tools`),
   ]);
+  state.currentJobPayload = { job, tools: toolData.tools || [] };
   renderJob(job, toolData.tools);
   return job;
 }
@@ -272,6 +318,19 @@ function startPolling(jobId) {
   }, 2000);
 }
 
+function exportCurrentJob() {
+  if (!state.currentJobPayload) {
+    setNotice('Aucun résultat à exporter.');
+    return;
+  }
+  const blob = new Blob([JSON.stringify(state.currentJobPayload, null, 2)], { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `aura-loc-job-${state.currentJobPayload.job.job_id}.json`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
 async function submitScan(event) {
   event.preventDefault();
   setNotice('');
@@ -306,6 +365,7 @@ async function initialize() {
   $('#preset-button').addEventListener('click', selectPreset);
   $('#refresh-history').addEventListener('click', loadHistory);
   $('#refresh-job').addEventListener('click', () => state.currentJobId && openJob(state.currentJobId));
+  $('#export-job').addEventListener('click', exportCurrentJob);
   $$('#target-types button').forEach((button) => button.addEventListener('click', () => selectType(button.dataset.type, true)));
   $('#target').addEventListener('change', (event) => selectType(detectType(event.target.value), true));
 

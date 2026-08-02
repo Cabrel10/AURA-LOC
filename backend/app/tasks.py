@@ -8,8 +8,9 @@ WITH FUSION ENGINE:
 """
 import time
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from sqlalchemy import event, text
+from sqlalchemy import text
 
 from .celery_worker import celery_app
 from .database import SessionLocal
@@ -32,6 +33,7 @@ def _execute_full_scan(job_id: int):
     - Other types: Use classic parallel execution
     """
     db = SessionLocal()
+    job = None
     try:
         job = db.query(ScanJob).filter(ScanJob.id == job_id).first()
         if not job:
@@ -58,7 +60,13 @@ def _execute_full_scan(job_id: int):
         if job:
             job.status = "error"
             job.error_msg = str(exc)
+            job.updated_at = datetime.utcnow()
             db.commit()
+            save_job_result(job_id, {
+                "status": "error",
+                "fused_geo": normalize_fused_geo(job.fused_geo),
+                "error_msg": str(exc),
+            })
     finally:
         db.close()
 
@@ -191,69 +199,104 @@ def _run_fused_scan(job: "ScanJob", db: "SessionLocal", job_id: int):
     )
 
 
+def _execute_tool(tool_name: str, target: str, target_type: str, job_id: int) -> dict:
+    """Run one source without sharing a SQLAlchemy session across threads."""
+    started = time.monotonic()
+    try:
+        logger.info("[Job %s] Running %s on %r", job_id, tool_name, target)
+        raw = run_tool(tool_name, target, target_type)
+        failure = _tool_failure(raw)
+        geo = None if failure else extract_geo(raw, tool_name)
+        return {
+            "tool": tool_name,
+            "status": "error" if failure else "done",
+            "raw_data": raw,
+            "geo_data": geo,
+            "confidence": 0 if failure else _score(raw),
+            "duration_s": round(time.monotonic() - started, 2),
+            "error": failure,
+        }
+    except Exception as exc:
+        logger.exception("[Job %s] %s failed", job_id, tool_name)
+        return {
+            "tool": tool_name,
+            "status": "error",
+            "raw_data": {"error": str(exc)},
+            "geo_data": None,
+            "confidence": 0,
+            "duration_s": round(time.monotonic() - started, 2),
+            "error": str(exc),
+        }
+
+
+def _result_context(executions: list[dict]) -> dict:
+    """Extract operator-friendly context from successful source payloads."""
+    context = {"country": None, "country_code": None, "carrier": None}
+    for execution in executions:
+        raw = execution.get("raw_data")
+        if not isinstance(raw, dict):
+            continue
+        payload = raw.get("raw_data", raw)
+        if not isinstance(payload, dict):
+            continue
+        country = payload.get("country") or payload.get("country_name")
+        country_code = payload.get("country_code")
+        if isinstance(country, str) and len(country) == 2 and not country_code:
+            country_code = country.upper()
+        context["country"] = context["country"] or country
+        context["country_code"] = context["country_code"] or country_code
+        context["carrier"] = context["carrier"] or payload.get("carrier")
+    return context
+
+
 def _run_classic_scan(job: "ScanJob", db: "SessionLocal", job_id: int):
-    """
-    Classic parallel scan for non-phone targets.
-    Runs all tools in parallel without cross-tool intelligence.
-    """
-    geo_points = []
+    """Run compatible selected sources concurrently and persist partial results."""
     tools = job.tools if isinstance(job.tools, list) else []
-
+    rows = {
+        row.tool_name: row
+        for row in db.query(ToolResult).filter(ToolResult.job_id == job_id).all()
+    }
     for tool_name in tools:
-        tool_result = db.query(ToolResult).filter(
-            ToolResult.job_id == job_id,
-            ToolResult.tool_name == tool_name
-        ).first()
-
+        tool_result = rows.get(tool_name)
         if not tool_result:
-            tool_result = ToolResult(
-                job_id=job_id,
-                tool_name=tool_name,
-                status="running",
-            )
+            tool_result = ToolResult(job_id=job_id, tool_name=tool_name)
+            rows[tool_name] = tool_result
             db.add(tool_result)
-            db.commit()
-            db.refresh(tool_result)
-
         tool_result.status = "running"
         tool_result.updated_at = datetime.utcnow()
-        db.commit()
+    db.commit()
 
-        t0 = time.time()
-        try:
-            logger.info(f"[Job {job_id}] Running {tool_name} on '{job.target}'")
-            raw = run_tool(tool_name, job.target, job.target_type)
-            tool_result.raw_data = raw
-            tool_result.duration_s = round(time.time() - t0, 2)
+    executions_by_tool = {}
+    workers = min(max(len(tools), 1), 4)
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"aura-job-{job_id}") as pool:
+        futures = {
+            pool.submit(_execute_tool, tool, job.target, job.target_type, job_id): tool
+            for tool in tools
+        }
+        for future in as_completed(futures):
+            execution = future.result()
+            executions_by_tool[execution["tool"]] = execution
+            tool_result = rows[execution["tool"]]
+            tool_result.status = execution["status"]
+            tool_result.raw_data = execution["raw_data"]
+            tool_result.geo_data = execution["geo_data"]
+            tool_result.confidence = execution["confidence"]
+            tool_result.duration_s = execution["duration_s"]
+            tool_result.updated_at = datetime.utcnow()
+            db.commit()
+            if execution["error"]:
+                logger.warning(
+                    "[Job %s] %s failed: %s",
+                    job_id,
+                    execution["tool"],
+                    execution["error"],
+                )
 
-            failure = _tool_failure(raw)
-            if failure:
-                tool_result.status = "error"
-                tool_result.confidence = 0
-                tool_result.geo_data = None
-                logger.warning("[Job %s] %s failed: %s", job_id, tool_name, failure)
-            else:
-                geo = extract_geo(raw, tool_name)
-                confidence = _score(raw)
-                tool_result.geo_data = geo
-                tool_result.confidence = confidence
-                tool_result.status = "done"
-                if geo:
-                    geo_points.append(geo)
-
-        except Exception as exc:
-            logger.exception(f"[Job {job_id}] {tool_name} failed: {exc}")
-            tool_result.status = "error"
-            tool_result.raw_data = {"error": str(exc)}
-            tool_result.duration_s = round(time.time() - t0, 2)
-
-        db.commit()
-
-    # ── Fuse all geo points and derive an honest aggregate status ───────
+    executions = [executions_by_tool[tool] for tool in tools if tool in executions_by_tool]
+    geo_points = [item["geo_data"] for item in executions if item.get("geo_data")]
     job.fused_geo = normalize_fused_geo(fuse_geolocation(geo_points)) if geo_points else None
-    results = db.query(ToolResult).filter(ToolResult.job_id == job_id).all()
-    error_count = sum(1 for result in results if result.status == "error")
-    if results and error_count == len(results):
+    error_count = sum(1 for item in executions if item["status"] == "error")
+    if executions and error_count == len(executions):
         job.status = "error"
         job.error_msg = "All selected tools failed; inspect per-tool errors"
     else:
@@ -265,12 +308,30 @@ def _run_classic_scan(job: "ScanJob", db: "SessionLocal", job_id: int):
         )
     job.updated_at = datetime.utcnow()
     db.commit()
+
+    context = _result_context(executions)
+    save_job_result(job_id, {
+        "status": job.status,
+        "fused_geo": job.fused_geo,
+        "context": context,
+        "confidence": max((item["confidence"] for item in executions), default=0),
+        "error_msg": job.error_msg,
+        "tools": {
+            item["tool"]: {
+                "status": item["status"],
+                "duration_s": item["duration_s"],
+                "confidence": item["confidence"],
+                "error": item["error"],
+            }
+            for item in executions
+        },
+    })
     logger.info(
         "[Job %s] Scan complete: status=%s errors=%s/%s geo=%s",
         job_id,
         job.status,
         error_count,
-        len(results),
+        len(executions),
         job.fused_geo,
     )
 

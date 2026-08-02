@@ -4,8 +4,10 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app import cache_store
+from app.routers.scan import _normalize_target
 from app.services.cli_tools import _positive_result_lines, _source_cli
-from app.services.geolocation import fuse_geolocation, normalize_fused_geo
+from app.services.geolocation import extract_geo, fuse_geolocation, normalize_fused_geo
 from app.tasks import _score, _tool_failure
 
 
@@ -43,6 +45,20 @@ def test_historical_country_center_is_normalized_for_frontend_and_maps():
     assert normalized["is_approximate"] is True
 
 
+def test_phoneinfoga_cli_wrapper_geo_is_extracted():
+    geo = extract_geo({
+        "tool": "phoneinfoga",
+        "status": "done",
+        "raw_data": {"country": "CM", "e164": "+237655091488"},
+        "found": True,
+    }, "phoneinfoga")
+
+    assert geo["country_code"] == "CM"
+    assert geo["lat"] == 3.848
+    assert geo["lon"] == 11.5021
+    assert geo["is_approximate"] is True
+
+
 def test_weighted_fusion_accepts_valid_zero_coordinates():
     fused = fuse_geolocation([
         {"lat": 0, "lon": 0, "precision_m": 1000, "source": "equator"},
@@ -72,6 +88,43 @@ def test_dashboard_and_supporting_endpoints_are_available():
     assert "phoneinfoga" in tools.json()["tools"]
     assert client.get("/api/stats").status_code == 200
     assert client.get("/api/scans").status_code == 200
+    status = client.get("/api/tools/status")
+    assert status.status_code == 200
+    assert all(item["available"] for item in status.json()["tools"])
+
+
+def test_target_normalization_and_adaptive_compatibility():
+    target, target_type, metadata = _normalize_target("+237 655 091 488", "auto")
+    assert target == "+237655091488"
+    assert target_type == "phone"
+    assert metadata["country_code"] == "CM"
+
+    normalized_email, email_type, _ = _normalize_target(" Person@Example.COM ", "auto")
+    assert normalized_email == "person@example.com"
+    assert email_type == "email"
+
+    incompatible = client.post(
+        "/api/scan",
+        json={"target": "+237655091488", "target_type": "phone", "tools": ["holehe"]},
+    )
+    assert incompatible.status_code == 422
+    assert "incompatible with phone" in incompatible.text
+
+
+def test_cache_round_trip_is_created_and_loaded(monkeypatch, tmp_path):
+    cache_path = tmp_path / "aura_scan_cache.json"
+    monkeypatch.setattr(cache_store, "CACHE_FILE", str(cache_path))
+    monkeypatch.setattr(cache_store, "LOCK_FILE", f"{cache_path}.lock")
+
+    cache_store.save_job_result(42, {
+        "status": "completed",
+        "fused_geo": {"latitude": 3.848, "longitude": 11.5021},
+    })
+
+    assert cache_path.exists()
+    assert cache_store.load_job_result(42)["status"] == "completed"
+    cache_store.delete_job_result(42)
+    assert cache_store.load_job_result(42) is None
 
 
 def test_standalone_scan_dispatches_local_worker(monkeypatch):
