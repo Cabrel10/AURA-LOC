@@ -146,8 +146,17 @@ async function loadHistory() {
       button.type = 'button';
       button.className = 'text-button';
       button.textContent = 'Ouvrir';
-      button.addEventListener('click', () => openJob(job.job_id));
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        openJob(job.job_id, true, true);
+      });
       actionCell.append(button);
+      row.classList.add('history-row');
+      row.tabIndex = 0;
+      row.addEventListener('click', () => openJob(job.job_id, true, true));
+      row.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') openJob(job.job_id, true, true);
+      });
     });
   } catch (error) {
     tbody.innerHTML = '<tr><td colspan="6" class="muted">Historique indisponible.</td></tr>';
@@ -190,6 +199,7 @@ function renderJob(job, tools) {
   (tools || []).forEach((result) => {
     const details = document.createElement('details');
     details.className = 'tool-result';
+    details.open = result.status === 'error';
     const summary = document.createElement('summary');
     const name = document.createElement('strong');
     name.textContent = result.tool;
@@ -222,11 +232,13 @@ async function fetchJob(jobId) {
   return job;
 }
 
-async function openJob(jobId, poll = true) {
+async function openJob(jobId, poll = true, focus = false) {
   state.currentJobId = jobId;
   setNotice('');
+  window.history.replaceState({}, '', `?job=${jobId}`);
   try {
     const job = await fetchJob(jobId);
+    if (focus) $('#job-view').scrollIntoView({ behavior: 'smooth', block: 'start' });
     if (poll && ['pending', 'running'].includes(job.status)) startPolling(jobId);
     else stopPolling();
   } catch (error) {
@@ -281,7 +293,7 @@ async function submitScan(event) {
       body: JSON.stringify({ target, target_type: state.targetType, tools, enable_geolocation: true }),
     });
     setNotice(`Job #${created.job_id} démarré avec ${created.tools.length} outil(s).`, 'success');
-    await Promise.all([openJob(created.job_id), loadStats(), loadHistory()]);
+    await Promise.all([openJob(created.job_id, true, true), loadStats(), loadHistory()]);
   } catch (error) {
     $('#submit-button').disabled = false;
     $('#submit-button').textContent = "Lancer l'analyse";
@@ -300,6 +312,8 @@ async function initialize() {
   await loadHealth();
   try {
     await Promise.all([loadCatalog(), loadStats(), loadHistory()]);
+    const requestedJob = Number(new URLSearchParams(window.location.search).get('job'));
+    if (Number.isInteger(requestedJob) && requestedJob > 0) await openJob(requestedJob);
   } catch (error) {
     setNotice(`Initialisation incomplète: ${error.message}`);
   }
