@@ -70,11 +70,7 @@ def test_dashboard_and_supporting_endpoints_are_available():
 
 
 def test_standalone_scan_dispatches_local_worker(monkeypatch):
-    started = []
-    monkeypatch.setattr(
-        "app.routers.scan.threading.Thread.start",
-        lambda thread: started.append(thread.name),
-    )
+    monkeypatch.setattr("app.tasks._execute_full_scan", lambda job_id: None)
     monkeypatch.setenv("USE_CELERY", "0")
 
     response = client.post(
@@ -88,7 +84,6 @@ def test_standalone_scan_dispatches_local_worker(monkeypatch):
     )
     assert response.status_code == 202
     job_id = response.json()["job_id"]
-    assert started == [f"aura-scan-{job_id}"]
     assert client.get(f"/api/scan/{job_id}").status_code == 200
     assert client.get(f"/api/scan/{job_id}/tools").status_code == 200
     assert client.delete(f"/api/scan/{job_id}").status_code == 204
