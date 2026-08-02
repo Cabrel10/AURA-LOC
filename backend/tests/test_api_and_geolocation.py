@@ -53,3 +53,42 @@ def test_invalid_coordinates_are_not_exposed():
     normalized = normalize_fused_geo({"lat": 120, "lon": 240})
     assert "latitude" not in normalized
     assert "longitude" not in normalized
+
+
+def test_dashboard_and_supporting_endpoints_are_available():
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    assert "AURA-LOC" in dashboard.text
+    assert 'src="/assets/app.js"' in dashboard.text
+
+    assert client.get("/assets/app.js").status_code == 200
+    tools = client.get("/api/tools")
+    assert tools.status_code == 200
+    assert "phoneinfoga" in tools.json()["tools"]
+    assert client.get("/api/stats").status_code == 200
+    assert client.get("/api/scans").status_code == 200
+
+
+def test_standalone_scan_dispatches_local_worker(monkeypatch):
+    started = []
+    monkeypatch.setattr(
+        "app.routers.scan.threading.Thread.start",
+        lambda thread: started.append(thread.name),
+    )
+    monkeypatch.setenv("USE_CELERY", "0")
+
+    response = client.post(
+        "/api/scan",
+        json={
+            "target": "authorized-test-user",
+            "target_type": "username",
+            "tools": ["maigret"],
+            "enable_geolocation": True,
+        },
+    )
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    assert started == [f"aura-scan-{job_id}"]
+    assert client.get(f"/api/scan/{job_id}").status_code == 200
+    assert client.get(f"/api/scan/{job_id}/tools").status_code == 200
+    assert client.delete(f"/api/scan/{job_id}").status_code == 204
