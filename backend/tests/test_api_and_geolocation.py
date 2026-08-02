@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.geolocation import fuse_geolocation, normalize_fused_geo
+from app.tasks import _tool_failure
 
 
 client = TestClient(app)
@@ -87,3 +88,10 @@ def test_standalone_scan_dispatches_local_worker(monkeypatch):
     assert client.get(f"/api/scan/{job_id}").status_code == 200
     assert client.get(f"/api/scan/{job_id}/tools").status_code == 200
     assert client.delete(f"/api/scan/{job_id}").status_code == 204
+
+
+def test_tool_failures_are_not_reported_as_done():
+    assert _tool_failure({"error": "command not found", "returncode": -1}) == "command not found"
+    assert _tool_failure({"status": "error", "error": "invalid target"}) == "invalid target"
+    assert _tool_failure({"returncode": 2, "stderr": "bad flags"}) == "bad flags"
+    assert _tool_failure({"returncode": 0, "found": []}) is None
