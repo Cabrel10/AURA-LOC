@@ -21,6 +21,51 @@ logging.basicConfig(
 # Initialize database
 init_db()
 
+
+def _reset_stuck_jobs() -> None:
+    """Mark jobs/tool results orphaned by a previous server crash or restart.
+
+    Any row still in ``pending``/``running`` at startup can never complete (its
+    worker thread died with the previous process), so surface it as an error
+    instead of letting it block the dashboard forever.
+    """
+    from datetime import datetime
+    from sqlalchemy import update
+    from .database import SessionLocal
+    from .models import ScanJob, ToolResult
+
+    db = SessionLocal()
+    try:
+        now = datetime.utcnow()
+        jobs = db.execute(
+            update(ScanJob)
+            .where(ScanJob.status.in_(["pending", "running"]))
+            .values(
+                status="error",
+                error_msg="interrupted by server restart",
+                updated_at=now,
+            )
+        )
+        tools = db.execute(
+            update(ToolResult)
+            .where(ToolResult.status.in_(["pending", "running"]))
+            .values(status="error", updated_at=now)
+        )
+        db.commit()
+        if jobs.rowcount or tools.rowcount:
+            logging.getLogger(__name__).info(
+                "Reset %s stuck scan job(s) and %s stuck tool result(s) from previous run",
+                jobs.rowcount, tools.rowcount,
+            )
+    except Exception:
+        db.rollback()
+        logging.getLogger(__name__).warning("Failed to reset stuck jobs", exc_info=True)
+    finally:
+        db.close()
+
+
+_reset_stuck_jobs()
+
 # Create FastAPI app
 app = FastAPI(
     title="AURA-LOC",

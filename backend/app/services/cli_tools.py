@@ -20,6 +20,9 @@ CONDA_RUN = [CONDA_BIN, "run", "--no-capture-output", "-n", "trading_env"]
 
 TIMEOUT_DEFAULT = 120
 TIMEOUT_LONG = 240
+# Maigret scans hundreds of sites and legitimately takes several minutes even
+# when restricted to top sites — give it room so it actually finishes.
+TIMEOUT_EXTRA = 600
 
 
 def _conda(cmd: list, timeout: int = TIMEOUT_DEFAULT, cwd: Optional[str] = None) -> dict:
@@ -92,6 +95,55 @@ def _positive_result_lines(output: str, legend: str) -> list[str]:
         if line.strip().startswith("[+] ")
         and not line.strip().startswith(legend)
     ]
+
+
+# Donation/promo banner lines printed by upstream OSINT tools (megadose
+# holehe/ignorant, hackunderway SearchPhone, ...). They must never be stored in
+# tool results nor shown in the dashboard.
+_BANNER_MARKERS = (
+    "For BTC Donations",
+    "BTC Donations",
+    "Donations:",
+    "buymeacoffee.com",
+    "Twitter : @palenath",
+    "Github : https://github.com/megadose",
+)
+
+
+def _strip_banner(output: str) -> str:
+    """Remove upstream donation/promo banner lines from captured stdout."""
+    if not output:
+        return output
+    kept = [
+        line for line in output.splitlines()
+        if not any(marker in line for marker in _BANNER_MARKERS)
+    ]
+    return "\n".join(kept).strip()
+
+
+def _extract_json_block(stdout: str) -> Optional[str]:
+    """Extract a JSON document from noisy CLI stdout.
+
+    Naively scanning for the first '{' or '[' character misfires on progress
+    bars and banners (e.g. '[====>   ] 45%'). Instead, only consider *lines*
+    that start with '{' or '[' and decode from there with ``raw_decode`` so
+    trailing non-JSON text is tolerated.
+    """
+    if not stdout:
+        return None
+    decoder = json.JSONDecoder()
+    offset = 0
+    for line in stdout.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if stripped.startswith("{") or stripped.startswith("["):
+            start = offset + (len(line) - len(stripped))
+            try:
+                _, end = decoder.raw_decode(stdout, start)
+                return stdout[start:end]
+            except json.JSONDecodeError:
+                pass
+        offset += len(line)
+    return None
 
 
 # ─── Individual wrappers ──────────────────────────────────────────────────────
@@ -188,23 +240,19 @@ def run_spiderfoot(target: str) -> dict:
 def run_maigret(target: str) -> dict:
     """Run maigret for username/phone lookup — outputs JSON."""
     result = _conda(
-        ["maigret", target, "-J", "simple", "--no-color", "-a", "--timeout", "15"],
-        timeout=TIMEOUT_LONG,
+        ["maigret", target, "-J", "simple", "--no-color", "--top-sites", "500",
+         "--timeout", "15"],
+        timeout=TIMEOUT_EXTRA,
         cwd=str(PENTEST_DIR / "maigret"),
     )
     if result.get("returncode") == 0 and result.get("stdout"):
         try:
-            # Maigret peut inclure des progress bars dans stdout — nettoyer d'abord
-            stdout = result.get("stdout", "")
-            # Cherche le JSON (commence par { ou [)
-            json_start = -1
-            for i, char in enumerate(stdout):
-                if char in ['{', '[']:
-                    json_start = i
-                    break
-            
-            if json_start >= 0:
-                json_str = stdout[json_start:]
+            # Maigret prints progress bars/banners before the JSON document —
+            # extract the JSON block by line, never by first '{'/'[' char.
+            stdout = _strip_banner(result.get("stdout", ""))
+            json_str = _extract_json_block(stdout)
+
+            if json_str is not None:
                 raw_data = json.loads(json_str)
                 
                 # Apply false positive filter via FusionEngine
@@ -237,7 +285,7 @@ def run_holehe(target: str) -> dict:
         timeout=TIMEOUT_DEFAULT,
     )
     # Parse output lines like: [+] twitter.com - Registered.
-    output = result.get("stdout", "")
+    output = _strip_banner(result.get("stdout", ""))
     lines = output.splitlines()
     found = _positive_result_lines(output, "[+] Email used")
     not_found = [
@@ -247,7 +295,7 @@ def run_holehe(target: str) -> dict:
         and line.strip() != "[-] Email not used"
     ]
     payload = {
-        "raw": result.get("stdout", ""),
+        "raw": output,
         "found": found,
         "not_found": not_found,
         "total_found": len(found),
@@ -283,11 +331,11 @@ def run_ignorant(target: str) -> dict:
         timeout=TIMEOUT_DEFAULT,
     )
     found = _positive_result_lines(
-        result.get("stdout", ""),
+        _strip_banner(result.get("stdout", "")),
         "[+] Phone number used",
     )
     payload = {
-        "raw": result.get("stdout", ""),
+        "raw": _strip_banner(result.get("stdout", "")),
         "found": found,
         "total_found": len(found),
         "returncode": result.get("returncode"),
@@ -359,14 +407,65 @@ def run_social_analyzer(target: str) -> dict:
 
 
 def run_searchphone(target: str) -> dict:
-    """Run SearchPhone for phone-number based social network search."""
+    """Run SearchPhone for phone-number based social network search.
+
+    Upstream ``search_phone.py`` is interactive (``input()`` prompts) and has
+    no ``-p`` CLI flag, so it is driven through ``PhoneOSINT`` directly here.
+    The region defaults to the one derived from the international number
+    instead of the upstream Peruvian default.
+    """
+    script = (
+        "import sys, json\n"
+        "sys.path.insert(0, {srcdir!r})\n"
+        "from search_phone import PhoneOSINT\n"
+        "import phonenumbers\n"
+        "number = {target!r}\n"
+        "region = phonenumbers.region_code_for_number(\n"
+        "    phonenumbers.parse(number, None)) or 'ZZ'\n"
+        "analyzer = PhoneOSINT()\n"
+        "analyzer.analyze_phone(number, region.lower())\n"
+        "print('@@JSON@@')\n"
+        "print(json.dumps(analyzer.results, default=str))\n"
+    ).format(srcdir=str(PENTEST_DIR / "SearchPhone"), target=target)
     result = _conda(
-        ["python3", str(PENTEST_DIR / "SearchPhone" / "SearchPhone.py"),
-         "-p", target],
-        timeout=TIMEOUT_DEFAULT,
+        ["python3", "-c", script],
+        timeout=TIMEOUT_LONG,
         cwd=str(PENTEST_DIR / "SearchPhone"),
     )
-    return result
+    stdout = _strip_banner(result.get("stdout", ""))
+    if result.get("returncode") == 0 and "@@JSON@@" in stdout:
+        json_part = stdout.split("@@JSON@@", 1)[1].strip()
+        try:
+            results = json.loads(json_part)
+        except json.JSONDecodeError:
+            results = {"raw": json_part}
+        phone_info = results.get("phone_info") or {}
+        hits = sum(
+            len(results.get(source) or [])
+            for source in ("google", "duckduckgo", "reddit", "github")
+            if isinstance(results.get(source), list)
+        )
+        return {
+            "tool": "searchphone",
+            "status": "done",
+            "raw_data": results,
+            "country": phone_info.get("country"),
+            "carrier": phone_info.get("carrier"),
+            "timezone": phone_info.get("timezone"),
+            "found": hits > 0,
+            "total_found": hits,
+            "returncode": 0,
+        }
+    return {
+        "tool": "searchphone",
+        "status": "error",
+        "error": result.get("error") or result.get("stderr")
+        or "SearchPhone produced no structured output",
+        "raw_data": {"stdout": stdout, "returncode": result.get("returncode")},
+        "found": False,
+        "total_found": 0,
+        "returncode": result.get("returncode"),
+    }
 
 
 def run_digi_netra(target: str) -> dict:
