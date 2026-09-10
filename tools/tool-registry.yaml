@@ -1,0 +1,24 @@
+version: 1
+root_env: PENTEST_DIR
+tools:
+  phoneinfoga:
+    source: PhoneInfoga
+    command_env: PHONEINFOGA_CMD
+    command_default: phoneinfoga
+    mode: passive
+  maigret:
+    source: maigret
+    entrypoint: maigret
+    mode: passive
+  holehe:
+    source: holehe
+    entrypoint: holehe/holehe
+    mode: passive
+  spiderfoot:
+    source: spiderfoot
+    interface: http://127.0.0.1:5001
+    mode: passive
+  recon-ng:
+    source: recon-ng
+    entrypoint: recon-ng
+    mode: authorized

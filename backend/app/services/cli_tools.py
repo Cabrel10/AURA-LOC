@@ -13,7 +13,8 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-PENTEST_DIR = Path("/home/ubuntu/pentest")
+PENTEST_DIR = Path(os.environ.get("PENTEST_DIR", "/home/ubuntu/pentest"))
+PHONEINFOGA_CMD = os.environ.get("PHONEINFOGA_CMD", "phoneinfoga")
 CONDA_PYTHON = "/home/ubuntu/webapp/MORNINGSTAR/miniconda3/envs/trading_env/bin/python"
 CONDA_BIN = "/home/ubuntu/webapp/MORNINGSTAR/miniconda3/bin/conda"
 CONDA_RUN = [CONDA_BIN, "run", "--no-capture-output", "-n", "trading_env"]
@@ -174,7 +175,7 @@ def run_phoneinfoga(target: str) -> dict:
     num = target if target.startswith('+') else f"+{target}"
     
     # DEBUG: Log the exact command being executed
-    cmd = ["phoneinfoga", "scan", "-n", num]
+    cmd = [PHONEINFOGA_CMD, "scan", "-n", num]
     logger.info(f"[phoneinfoga-DEBUG] Executing command: {cmd}")
     
     result = _conda(
