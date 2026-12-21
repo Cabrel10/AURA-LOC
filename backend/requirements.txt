@@ -17,3 +17,5 @@ redis>=5.0
 # Tests (backend/tests/)
 pytest>=8.0
 httpx>=0.27
+
+phonenumbers>=8.13,<10
